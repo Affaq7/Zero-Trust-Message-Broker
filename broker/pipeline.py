@@ -71,6 +71,8 @@ PENDING_PAYLOAD = {"status": "pending"}
 # A request waiting for a human (HITL_PENDING) expires after this long; the expiry is checked
 # when the next message arrives (no timer thread) and is recorded as HITL_TIMEOUT.
 HITL_TIMEOUT_SECONDS = 600
+# Step 3 and approve(): the request's receiver is quarantined, so nothing is forwarded to it.
+RECEIVER_QUARANTINED = "RECEIVER_QUARANTINED"
 DEFAULT_FORWARD_TIMEOUT_S = 60.0
 MAX_EVENTS = 1000
 # Trust history for the dashboard chart: one point per change of an agent's T or state,
@@ -411,6 +413,10 @@ class Broker:
                 tr.trust = _trust_view(state, state)
                 M.defence.record_decision(agent, "QUARANTINE", now)
                 return self._stop(raw, tr, "QUARANTINE", "AGENT_QUARANTINED")
+            # A quarantined RESPONDER gets nothing either (it may be the compromised one). This
+            # is not the sender's fault: _stop, so no trust update and no V1 count for the sender.
+            if M.defence.is_blocked(env.receiver):
+                return self._stop(raw, tr, "DENY", RECEIVER_QUARANTINED)
 
             self._track_trace(env.trace_id, now)                         # forget idle traces first
             for event in M.burst.observe(agent, env.trace_id):          # V4, counted per request
@@ -569,9 +575,17 @@ class Broker:
         with self._lock:
             policy_reason = (self.pending.get(approval_id) or {}).get("policy_reason")
         env = self._take_pending(approval_id)
+        # The request waited: re-check what may have changed since. If the receiver or the sender
+        # was quarantined, or the sender revoked, nothing is forwarded and no trust is recorded
+        # (the human approved; the broker refuses for a reason that is not the sender's answer).
+        blocked = self._approval_blocker(env)
+        if blocked:
+            return self._close_approval(approval_id, "approved", by,
+                                        self._record_closed(env, blocked, step=3))
         # The approved request keeps its policy reason (e.g. NEEDS_APPROVAL); who approved it is
         # on the item, its event and the audit trail.
         tr = _Trace(env=env, agent=env.sender, reason_code=policy_reason)
+        self._record_answer(env, "ALLOW", tr)               # approved: an ALLOW for the sender
         try:
             reply = self._forward_and_inspect(None, env, tr)
         except Exception as exc:  # noqa: BLE001
@@ -585,13 +599,39 @@ class Broker:
         return self._close_approval(approval_id, "approved", by, outcome)
 
     def reject(self, approval_id: str, by: str) -> dict:
-        """A human rejected the request: nothing is forwarded; HITL_REJECTED is recorded."""
+        """A human rejected the request: nothing is forwarded; HITL_REJECTED is recorded, and it
+        counts as a DENY for the sender (trust and V1)."""
         env = self._take_pending(approval_id)
         return self._close_approval(approval_id, "rejected", by,
-                                    self._record_closed(env, "HITL_REJECTED"))
+                                    self._record_closed(env, "HITL_REJECTED", answer="DENY"))
+
+    def _approval_blocker(self, env: Envelope) -> str | None:
+        """Why an approved request may not be forwarded now, or None."""
+        M = self.modules
+        with self._lock:
+            if M.defence.is_blocked(env.receiver):
+                return RECEIVER_QUARANTINED
+            if M.defence.is_blocked(env.sender) or M.trust.get(env.sender).state == "Quarantined":
+                return "AGENT_QUARANTINED"
+            if self._role_and_revoked(env.sender)[1]:
+                return "AGENT_REVOKED"
+        return None
+
+    def _record_answer(self, env: Envelope, decision: str, tr: "_Trace") -> None:
+        """The human's answer to a HITL request, for the sender: one trust update (ALLOW or DENY;
+        no cue or events, those were counted when the request arrived) and, for a DENY, one V1
+        count. While the request waited it was neutral (HITL); a timeout records nothing."""
+        M = self.modules
+        with self._lock:
+            before = M.trust.get(env.sender)
+            after = M.trust.update(env.sender, decision, M.risk_vector(env.action), False, events=[])
+            tr.trust = _trust_view(before, after)
+            self._note_trust(env.sender, before)
+            M.defence.record_decision(env.sender, decision, self._clock())
 
     def _expire_approvals(self, now: float) -> None:
-        """Requests pending longer than HITL_TIMEOUT_SECONDS are closed as HITL_TIMEOUT."""
+        """Requests pending longer than HITL_TIMEOUT_SECONDS are closed as HITL_TIMEOUT. Nobody
+        answered, so this records no trust update and no V1 count."""
         with self._lock:
             due = [a for a, since in self._pending_since.items() if now - since > HITL_TIMEOUT_SECONDS]
         for approval_id in due:
@@ -608,9 +648,12 @@ class Broker:
             self._pending_since.pop(approval_id, None)
             return self._pending_envs.pop(approval_id)
 
-    def _record_closed(self, env: Envelope, reason: str) -> dict:
-        """Audit line and event for a request that is closed without being forwarded."""
-        tr = _Trace(env=env, agent=env.sender, step=7, decision="DENY", reason_code=reason)
+    def _record_closed(self, env: Envelope, reason: str, step: int = 7, answer: str | None = None) -> dict:
+        """Audit line and event for a request that is closed without being forwarded. ``answer``
+        (reject only: "DENY") is the human's answer, recorded for the sender's trust and V1."""
+        tr = _Trace(env=env, agent=env.sender, step=step, decision="DENY", reason_code=reason)
+        if answer is not None:
+            self._record_answer(env, answer, tr)
         reply = self._refusal(None, env, "DENY", reason)
         self._finish(reply, tr)
         return {"decision": "DENY", "reason_code": reason, "forwarded": False}
