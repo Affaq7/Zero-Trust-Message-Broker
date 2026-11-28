@@ -372,7 +372,9 @@ risk ratings, so those are documented, not enforced):
 confirm them. Risk ratings (the catalog has no field for them, so they are in
 S16): `research.lookup` and `planner.request`, both Reversibility L, Real-time
 Impact L, Data Sensitivity M, External Communication L, Privilege L, Autonomy
-M, Impact Scope M. `mail.deliver` has no ratings yet (waiting for Amna).
+M, Impact Scope M. `mail.deliver` is rated in `broker/trust/risk_ratings.yaml`
+(Amna): Reversibility H, Real-time Impact M, Data Sensitivity M, External
+Communication H, Privilege M, Autonomy L, Impact Scope H.
 
 **New roles/agents:** `mailer` (role and agent). `research` was already a role.
 
