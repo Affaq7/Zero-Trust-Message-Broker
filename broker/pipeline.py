@@ -53,6 +53,7 @@ from pydantic import ValidationError
 from broker import stubs
 from broker.transport import signing     # A5: the broker signs every request it forwards
 from contracts.catalog import get_catalog
+from contracts.tokens import PROOF_HEADER
 from contracts.envelope import Envelope, new_id, utc_now
 from contracts.version import SCHEMA_VERSION
 
@@ -224,6 +225,17 @@ class Modules:
 
 
 # --- the pipeline ---------------------------------------------------------------------------
+
+def _proof_age(headers: Mapping[str, str] | None, now: float) -> float | None:
+    """Seconds since the sender made its proof (the proof's iat), for the DEBUG log only: read
+    without checking the proof, never used for a decision. None when there is no readable iat."""
+    value = next((v for k, v in (headers or {}).items() if k.lower() == PROOF_HEADER.lower()), None)
+    try:
+        from broker.identity.keys import b64url_decode
+        return now - float(json.loads(b64url_decode(value.split(".")[1]))["iat"])
+    except Exception:  # noqa: BLE001 - a missing or malformed proof has no age to log
+        return None
+
 
 class _ForwardError(Exception):
     pass
@@ -409,6 +421,13 @@ class Broker:
 
         tr.step = 2                                                     # 2 identity
         ident = tr.identity = M.verify_identity(headers, env)
+        if log.isEnabledFor(logging.DEBUG):
+            # When the proof is checked, not when the request arrived: the age includes any wait
+            # for a worker thread (broker/app.py, BROKER_THREAD_LIMIT). The limit is 30 s (PROOF_STALE).
+            age = _proof_age(headers, time.time())
+            log.debug("proof age at verification: %s s (msg %s, sender %s, %s)",
+                      "unknown" if age is None else f"{age:.1f}", env.msg_id, env.sender,
+                      "ok" if ident.ok else ident.reason_code)
         if not ident.ok or not ident.agent:
             # Not verified: never counted against the claimed sender (V1, trust).
             return self._stop(raw, tr, "DENY", ident.reason_code or "UNKNOWN_AGENT")
