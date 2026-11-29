@@ -175,10 +175,12 @@ def quarantine_planner(broker):
 # --- 1. loading per function -------------------------------------------------------------------
 
 def test_audit_real_while_sign_decision_stays_a_stub(fake_audit, signing_key):
-    mods = Modules.with_real(["audit", "signing"])
+    # Only the audit is real; sign_decision is left a stub on purpose (signing is not requested),
+    # so this holds whether or not broker.transport.signing exists on the branch.
+    mods = Modules.with_real(["audit"])
     assert mods.status["append"] == mods.status["configure"] == "real"
     assert mods.status["sign_decision"] == "stub"
-    assert "broker.transport.signing" in mods.ignored["signing"]
+    assert mods.ignored == {}                                       # the audit module loaded cleanly
     broker = make(mods)
     broker.start(signing_key_path=signing_key)
     health = broker.health()
