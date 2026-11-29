@@ -319,8 +319,8 @@ only narrow the catalog, never widen it.
 | `INDIVIDUAL_DATA_REQUEST` | event | V5 | lowers T (severity 1.0), audit log; flag from F3 `minimum_necessary` | `broker/trust/trust.py` (A2) |
 | `REPLY_SANITIZED` | decision | step 9 | SANITIZE: the reply is cut to what the request asked for, and this is the `reason_code` of that reply (A2) | `broker.content` (F3) |
 | `REPLY_SANITIZED` | event | A2 scenario | lowers the responder's T (severity 0.5), audit log; from F3 | `broker/trust/trust.py` (A2) |
-| `TRUST_QUARANTINED` | event | trust score | audit event only (kind `quarantine`), written once when an agent's T falls below 0.40; from then on its messages get QUARANTINE with `AGENT_QUARANTINED` at step 3 | `broker/defence/quarantine.py` (A3, in PR #24) |
-| `RECEIVER_QUARANTINED` | decision | step 3 | DENY when the receiver is quarantined; nothing is forwarded, and it is not counted against the sender | `broker/pipeline.py` (Afaq, being added) |
+| `TRUST_QUARANTINED` | event | trust score | audit event only (kind `quarantine`), written once when an agent's T falls below 0.40; from then on its messages get QUARANTINE with `AGENT_QUARANTINED` at step 3 | `broker/defence/quarantine.py` (A3) |
+| `RECEIVER_QUARANTINED` | decision | step 3 | DENY when the receiver is quarantined; nothing is forwarded, and it is not counted against the sender | `broker/pipeline.py` (Afaq, fix 3) |
 
 A decision code is the `reason_code` of the broker's reply. An event code never
 decides on its own: it is passed to `TrustEngine.update(events=...)` and written
