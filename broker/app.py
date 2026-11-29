@@ -35,16 +35,18 @@ from __future__ import annotations
 import hmac
 import json
 import os
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Mapping
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Literal
 
+import anyio.to_thread
 from fastapi import FastAPI, Query, Request
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from starlette.concurrency import run_in_threadpool
 
-from broker.pipeline import Broker, UnknownAgentError, UnknownApprovalError
+from broker.pipeline import Broker, BrokerStartupError, UnknownAgentError, UnknownApprovalError
 
 ADMIN_HEADER = "X-Admin-Token"
 # The largest /message body the broker reads. Larger bodies get a DENY envelope with
@@ -145,6 +147,33 @@ def _error(status: int, message: str) -> JSONResponse:
     return JSONResponse({"error": message}, status_code=status)
 
 
+# --- worker threads ---------------------------------------------------------------------------
+# The pipeline blocks while it forwards (it waits for the receiver's answer), so every request
+# holds one worker thread from the moment a thread picks it up until the receiver answers. A
+# forwarded request whose receiver sends a request of its own (planner -> research -> tool) holds
+# a second thread for the inner request, so nested forwards need more threads than tasks.
+# anyio's default is 40 threads per process; the proof's age is checked only when a thread picks
+# the request up, so a request that waits for a thread can be refused as PROOF_STALE.
+THREAD_LIMIT_ENV_VAR = "BROKER_THREAD_LIMIT"
+DEFAULT_THREAD_LIMIT = 200          # 50 concurrent tasks with nested forwards, with room to spare
+MAX_THREAD_LIMIT = 1000
+
+
+def thread_limit(environ: Mapping[str, str]) -> int:
+    """BROKER_THREAD_LIMIT: how many requests the broker handles at once (worker threads)."""
+    raw = environ.get(THREAD_LIMIT_ENV_VAR, "").strip()
+    if not raw:
+        return DEFAULT_THREAD_LIMIT
+    try:
+        value = int(raw)
+    except ValueError:
+        value = 0
+    if not 1 <= value <= MAX_THREAD_LIMIT:
+        raise BrokerStartupError(f"{THREAD_LIMIT_ENV_VAR} must be a whole number from 1 to "
+                                 f"{MAX_THREAD_LIMIT}, got {raw!r}")
+    return value
+
+
 def create_app(broker: Broker | None = None, environ: Mapping[str, str] = os.environ,
                start: bool = True) -> FastAPI:
     broker = broker or Broker(environ=environ)
@@ -152,8 +181,17 @@ def create_app(broker: Broker | None = None, environ: Mapping[str, str] = os.env
         broker.start()                                   # raises BrokerStartupError with a fix
     admin_token = environ.get(ADMIN_ENV_VAR, "")
     read_token = environ.get(READ_ENV_VAR, "")
-    app = FastAPI(title="Zero Trust Message Broker", version="0.1.0")
+    threads = thread_limit(environ)                     # a bad value stops startup
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        # The thread pool that run_in_threadpool uses (one per event loop, i.e. per process).
+        anyio.to_thread.current_default_thread_limiter().total_tokens = threads
+        yield
+
+    app = FastAPI(title="Zero Trust Message Broker", version="0.1.0", lifespan=lifespan)
     app.state.broker = broker
+    app.state.thread_limit = threads
 
     def admin_refusal(request: Request, route: str) -> JSONResponse | None:
         """None when the caller may use an admin route; otherwise the refusal (and an event)."""
@@ -205,7 +243,7 @@ def create_app(broker: Broker | None = None, environ: Mapping[str, str] = os.env
     @app.get("/health")
     def health() -> dict:
         return {**broker.health(), "admin": "enabled" if admin_token else "disabled",
-                "read": "enabled" if read_token else "disabled"}
+                "read": "enabled" if read_token else "disabled", "thread_limit": threads}
 
     # The runner's description of the test (POST /admin/scenario), or None. App state only.
     app.state.scenario = None
