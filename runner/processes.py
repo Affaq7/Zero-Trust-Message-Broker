@@ -72,6 +72,20 @@ def ensure_signing_key(python: str, pub_path: Path = SIGNING_PUB) -> bool:
     if result.returncode != 0:
         raise RuntimeError(f"creating the broker signing key failed: {result.stderr.strip()[-300:]}")
     return True
+
+
+def require_signing_key_pair(private_path: Path | None = None, pub_path: Path | None = None) -> None:
+    """A broker-mode run with the real audit needs both halves of the broker key: the broker signs
+    with the private key (audit lines and forwarded requests, A5) and the agents check with the
+    public one."""
+    paths = (Path(private_path or SIGNING_KEY), Path(pub_path or SIGNING_PUB))
+    missing = [p.name for p in paths if not p.is_file()]
+    if missing:
+        raise RuntimeError(f"broker mode needs the broker signing key pair, but keys/{' and keys/'.join(missing)} "
+                           f"{'is' if len(missing) == 1 else 'are'} missing: with neither file present, run "
+                           f"`python -m broker.audit.signing_key create` (it refuses to overwrite a half pair)")
+
+
 STARTUP_TIMEOUT_S = 120.0
 STOP_TIMEOUT_S = 10.0
 
@@ -206,8 +220,12 @@ class Testbed:
         issue_run_credentials(c.python, keys_dir)
         self.broker_real = list(c.broker_real) if c.broker_real is not None else default_broker_real()
         signing_key = ""
-        if "audit" in self.broker_real:
+        # The broker loads its key with the real audit; with it, it also signs every forwarded
+        # request (A5) and the agents check the signature with the public key.
+        signed = "audit" in self.broker_real
+        if signed:
             ensure_signing_key(c.python)                  # keys/broker_signing.*, created once
+            require_signing_key_pair()                    # both halves, or a clear error
             signing_key = str(SIGNING_KEY)
         self.admin_token = secrets.token_urlsafe(32)
         # The per-run read token for the dashboard feeds (memory and process env only, like the
@@ -225,7 +243,13 @@ class Testbed:
             "AGENT_URLS": urls, "LOG_DIR": str(logs)}, extra_args=("--workers", "1"))
         self.procs["broker"] = broker
         return {"BROKER_URL": broker.url, "AGENT_KEYS_DIR": str(keys_dir),
-                "BROKER_FORWARD_TOKEN": self.forward_token}
+                "BROKER_FORWARD_TOKEN": self.forward_token,
+                # A5: every agent refuses a request without a valid broker signature
+                # (X-Broker-Signature), checked with the broker's public key. The broker loads its
+                # key with the real audit, so the check is on whenever audit is real (always, by
+                # default). The forwarding token stays in place as well until A5 is tested end to end.
+                "BROKER_SIGNING_PUB": str(SIGNING_PUB),
+                "REQUIRE_BROKER_SIGNATURE": "1" if signed else "0"}
 
     def start(self) -> "Testbed":
         if not self._registered:

@@ -228,6 +228,26 @@ refuses any request without it (401, or 403 for a wrong value), so agents
 cannot be reached around the broker (A12). The token and proof stay with the
 broker. Direct mode is unchanged.
 
+**Broker request signature (A5 part one).** The broker also signs every
+request it forwards, with its own key (`keys/broker_signing.key`, the same key
+as the audit log; `Broker.start()` loads it with the real audit and passes it
+to `broker/transport/signing.py`). The body is serialised once and those exact
+bytes are sent and signed (`X-Broker-Signature: v1;ts=...;sig=...`), so an
+approved HITL request gets a fresh signature when it is forwarded. With
+`REQUIRE_BROKER_SIGNATURE=1` the agent's wrapper checks it with the broker's
+PUBLIC key (`BROKER_SIGNING_PUB`) after the forwarding token and before it
+parses the envelope, and refuses with HTTP 403 and one of
+`BROKER_SIGNATURE_INVALID` (missing, malformed, forged, or one changed byte),
+`BROKER_SIGNATURE_STALE` (more than 60 s old or 5 s ahead) or
+`BROKER_SIGNATURE_REPLAYED` (a msg_id this agent already accepted). Agents only
+hold the public key, so, unlike the shared forwarding token, nothing an agent
+holds lets it forge a forwarded request. The runner turns the check on in
+every broker-mode run whose real modules include the audit (the default) and
+fails with a clear error if the key pair is missing. The forwarding token
+stays in place until this is tested end to end. **Not done yet:** the agent's
+reply is not signed (`wrapper/send.py`), and `sign_decision` (the
+`broker_signature` field) is still the stub.
+
 **The denial format.** A refusal is a normal response envelope with HTTP 200:
 `decision` is `DENY`, `QUARANTINE` or `HITL`, `reason_code` is the code from
 identity spec section 8, and the payload is `{"status": "denied"}` (`HITL`:
@@ -376,7 +396,8 @@ Pending approvals sit above the counters, so they stay in view at 1280x720.
 | `BROKER_KEYS_DIR` | broker | where the broker reads the agents' public keys (default `keys/`) |
 | `BROKER_SIGNING_KEY` | broker | the audit signing key file (default `keys/broker_signing.key`) |
 | `BROKER_FORWARD_TOKEN` | broker, agents | the run's forwarding secret, made by the runner in memory: the broker sends it in `X-Broker-Token`, agents in broker mode refuse requests without it |
-| `REQUIRE_BROKER_SIGNATURE` | agents | `1` makes an agent refuse requests without a valid broker signature (`X-Broker-Signature`); off by default, because the signature (A5) is not built yet, so turning it on refuses everything |
+| `REQUIRE_BROKER_SIGNATURE` | agents | `1` makes an agent refuse a request without a valid broker signature (`X-Broker-Signature`, A5 part one), with 403 and `BROKER_SIGNATURE_INVALID`, `_STALE` or `_REPLAYED`. Off by default; the runner turns it on in broker mode when the audit is real (the default). Requests are signed now; replies (`wrapper/send.py`) are not signed yet |
+| `BROKER_SIGNING_PUB` | agents | the broker's public key file that checks `X-Broker-Signature` (default `keys/broker_signing.pub`); with `REQUIRE_BROKER_SIGNATURE=1` the agent does not start if it is missing |
 
 **Still open:** G3 for the outbound calls other than mail, A8's target (Q-S2: the database
 agent with `justification`, or the planner via `planner.request`), Q2 (the
