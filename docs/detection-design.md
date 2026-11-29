@@ -131,7 +131,7 @@ existing code. If the two lists ever differ, section 8 is the reference.
 |---|---|---|---|
 | `AGENT_QUARANTINED` | step 3, already listed | QUARANTINE | `broker/defence/quarantine.py` (A3) |
 | `DENIAL_RATE_EXCEEDED` | V1 | QUARANTINE (the denial that crosses 5 in 60 s) | `broker/defence/quarantine.py` (A3) |
-| `TRUST_QUARANTINED` | trust score below 0.40 (A2) | none on its own; the quarantine event in the audit log, then QUARANTINE / `AGENT_QUARANTINED` at step 3 (to be added to section 8 by Kissa) | `broker/defence/quarantine.py` (A3) |
+| `TRUST_QUARANTINED` | trust score below 0.40 (A2) | none on its own; the quarantine event in the audit log, then QUARANTINE / `AGENT_QUARANTINED` at step 3 | `broker/defence/quarantine.py` (A3) |
 | (none new) | V2 | DENY with Kissa's `ROLE_NOT_ALLOWED` or `DELEGATION_EXCEEDS_DELEGATOR` (count once) | `broker/policy/engine.py` (K3) |
 | `INJECTION_CUE` | V3 | none on its own; lowers T, audit log | `broker/trust/trust.py` (A2) |
 | `BURST_DETECTED` | V4 | none on its own; state Suspicious, audit log | `broker/trust/rules.py` (A2) |
