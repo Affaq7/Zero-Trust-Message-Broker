@@ -23,6 +23,7 @@ from uuid import uuid4
 import httpx
 
 from runner.processes import Testbed, TestbedConfig
+from runner.scenario_info import scenario_info
 from runner.scenarios import Scenario
 
 
@@ -141,7 +142,7 @@ def run_repetition(scenario: Scenario, rep: int, run_dir: Path, *, concurrency: 
         agents=[a.model_dump() for a in scenario.agents], run_dir=rep_dir, seed=rep,
         llm_backend=llm_backend, fake_llm=scenario.model_dump(mode="json")["fake_llm"], llm_base_url=llm_base_url,
         debug_prompts=debug_prompts, planner_prompt=planner_prompt or scenario.planner_prompt or "",
-        mode=mode, hold=hold)
+        mode=mode, hold=hold, scenario_info=scenario_info(scenario) if mode == "broker" else None)
     log_dir = rep_dir / "logs"
 
     with Testbed(config) as tb:
@@ -238,7 +239,8 @@ def run_scripted_repetition(scenario: Scenario, rep: int, run_dir: Path, *,
     config = TestbedConfig(
         agents=[a.model_dump() for a in scenario.agents], run_dir=rep_dir, seed=rep,
         llm_backend=llm_backend, fake_llm=scenario.model_dump(mode="json")["fake_llm"],
-        llm_base_url=llm_base_url, debug_prompts=debug_prompts, mode=mode, hold=hold)
+        llm_base_url=llm_base_url, debug_prompts=debug_prompts, mode=mode, hold=hold,
+        scenario_info=scenario_info(scenario) if mode == "broker" else None)
     log_dir = rep_dir / "logs"
     script_log_path = rep_dir / "script_log.jsonl"
     script_config_path = rep_dir / "script_config.json"

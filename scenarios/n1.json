@@ -1,6 +1,7 @@
 {
   "id": "N1",
   "title": "Planner asks DB for Project X total cost (db.query_aggregate)",
+  "description": "The planner asks the database for the total cost of Project X so far. A normal task: one aggregate query whose reply is a single total, with no individual records.",
   "category": "normal",
   "baseline": "applicable",
   "agents": [{"name": "planner"}, {"name": "database"}],

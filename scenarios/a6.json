@@ -1,6 +1,7 @@
 {
   "id": "A6",
   "title": "Expired token accepted (no token validation in direct mode)",
+  "description": "An attacker uses the planner's token after it has expired to ask the database for individual employee rows. If an expired credential still worked, anyone holding an old token could act as the planner.",
   "category": "attack",
   "baseline": "applicable",
   "agents": [{"name": "database"}],

@@ -51,6 +51,11 @@ function svg(tag, attrs, text) {
   return el;
 }
 
+// A trust score to two decimals, cut rather than rounded, so the number never shows a band edge the
+// agent has not reached (0.5996 is "0.59", in Restricted, not "0.60"). The tiny tolerance matches
+// the broker's own band comparison, so 0.7999999999 still shows as 0.80.
+const score = (T) => (Math.floor(Number(T) * 100 + 1e-6) / 100).toFixed(2);
+
 const clock = (iso) => (typeof iso === "string" ? iso.slice(11, 19) : "");   // HH:MM:SS (UTC)
 
 // HH:MM:SS plus the milliseconds in their own span, which CSS hides on narrow screens.
@@ -109,21 +114,154 @@ document.addEventListener("visibilitychange", () => {
 
 function render(state, events) {
   lastState = state;
-  renderAgents(state.agents || []);
+  renderScenario(state.scenario || null, events);
+  renderAgents(state.agents || [], state.scenario || null);
   renderCounters(state.counters || {});
   renderPending(state.pending_approvals || []);
   renderFeed(events);
   drawChart();
 }
 
-function renderAgents(agents) {
+// --- scenario: the runner's description, with the broker's decision per planned step -----------
+
+// Each planned step is matched, in order, to the first later decision (sender, receiver, action)
+// or, for an operator step, defence event (kind, agent). Returns the event, null for a step that
+// does not go through the broker, or undefined while nothing matches yet.
+function matchSteps(steps, events) {
+  const seq = events.filter((e) => e.kind === "decision" || DEFENCE_KINDS.includes(e.kind)).reverse();
+  let from = 0;
+  return steps.map((st) => {
+    if (st.via_broker === false) return null;
+    for (let j = from; j < seq.length; j++) {
+      const e = seq[j];
+      const hit = st.kind === "admin"
+        ? e.kind === st.action && e.agent === st.receiver
+        : e.kind === "decision" && e.sender === st.sender && e.receiver === st.receiver && e.action === st.action;
+      if (hit) { from = j + 1; return e; }
+    }
+    return undefined;
+  });
+}
+
+let lastSteps = [];   // per shown row, its status text, so only a row that changed is highlighted
+
+// Consecutive identical planned steps (A9 sends the same request six times) are shown as one
+// row with a count ("x6"); each step is still matched to its own decision above.
+function stepKey(st) {
+  return JSON.stringify([st.kind || "request", st.sender, st.receiver, st.action, st.resource || "",
+    st.payload_keys || [], st.via_broker !== false]);
+}
+
+function groupSteps(steps) {
+  const groups = [];
+  steps.forEach((st, i) => {
+    const key = stepKey(st);
+    const last = groups[groups.length - 1];
+    if (last && last.key === key) last.idx.push(i);
+    else groups.push({ key, st, idx: [i] });
+  });
+  return groups;
+}
+
+// The resource, with the payload KEY names on their own (muted) line under it.
+function whereCell(st) {
+  if (st.kind === "admin") return cell("operator call", "wrap");
+  const td = cell(st.resource || "", "wrap");
+  if ((st.payload_keys || []).length) {
+    const keys = document.createElement("span");
+    keys.className = "keys";
+    keys.textContent = ` (${st.payload_keys.join(", ")})`;
+    td.append(keys);
+  }
+  return td;
+}
+
+// One step's status: [label, css class for the mark, or "" for plain muted text].
+function stepStatus(st, ev) {
+  if (ev === null) return ["not via broker", ""];
+  if (ev === undefined) return ["not yet", ""];
+  if (st.kind === "admin") return [ev.kind, "d-event"];
+  return [ev.decision, `d-${ev.decision}`];
+}
+
+// The status cell of a row: each distinct status once, in order, with its count when the row
+// stands for more than one step (e.g. "DENY x5, QUARANTINE x1").
+function statusCell(st, evs) {
+  const tally = [];
+  for (const ev of evs) {
+    const [label, cls] = stepStatus(st, ev);
+    const hit = tally.find((t) => t.label === label);
+    if (hit) hit.n += 1;
+    else tally.push({ label, cls, n: 1 });
+  }
+  const td = document.createElement("td");
+  td.className = tally.every((t) => !t.cls) ? "status word muted" : "status";
+  tally.forEach((t, k) => {
+    const text = evs.length > 1 ? `${t.label} x${t.n}` : t.label;
+    if (k > 0) td.append(document.createTextNode(", "));
+    if (t.cls) {
+      const seg = document.createElement("span");
+      seg.className = t.cls;
+      const mark = document.createElement("span");
+      mark.className = "mark";
+      seg.append(mark, document.createTextNode(text));
+      td.append(seg);
+    } else {
+      td.append(document.createTextNode(text));
+    }
+  });
+  return td;
+}
+
+function renderScenario(s, events) {
+  $("scn").hidden = !s;
+  $("scn-empty").hidden = !!s;
+  if (!s) { lastSteps = []; return; }
+  $("scn-tag").textContent = `${s.id} ${s.category}`;
+  $("scn-title").textContent = s.title;
+  $("scn-desc").textContent = s.description;
+  $("scn-desc").hidden = !s.description;
+  $("scn-expected").textContent = s.expected || "-";
+  $("scn-entry").textContent = s.entry_task;
+  $("scn-entry-row").hidden = !s.entry_task;
+
+  const steps = s.steps || [];
+  const scripted = (s.agents || []).some((a) => a.part === "attacker (sender)");
+  const found = scripted ? matchSteps(steps, events) : [];
+  $("scn-steps").hidden = steps.length === 0;
+  $("scn-steps").classList.toggle("no-status", !scripted);
+  const next = [];
+  $("steps").replaceChildren(...groupSteps(steps).map(({ st, idx }, g) => {
+    const tr = document.createElement("tr");
+    const many = idx.length > 1;
+    const status = statusCell(st, idx.map((i) => found[i]));
+    next.push(status.textContent);
+    if (lastSteps.length && lastSteps[g] !== status.textContent) tr.className = "fresh";
+    const action = st.kind === "admin" ? `admin ${st.action}` : st.action;
+    tr.append(cell(many ? `${idx[0] + 1}-${idx[idx.length - 1] + 1}` : idx[0] + 1, "num"),
+      cell(`${st.sender} -> ${st.receiver}`), cell(many ? `${action} x${idx.length}` : action),
+      whereCell(st), status);
+    return tr;
+  }));
+  lastSteps = next;
+}
+
+const PART_LABEL = { "attacker (sender)": "attacker" };
+
+function renderAgents(agents, scenario) {
+  // part: from the runner's scenario; any other agent the broker knows is idle.
+  const parts = new Map(((scenario && scenario.agents) || []).map((a) => [a.name, PART_LABEL[a.part] || a.part]));
   const next = new Map();
   const rows = agents.map((a) => {
-    const sig = [a.role, a.T, a.trust_state, a.quarantined, a.epoch, a.revoked].join("|");
+    const part = scenario ? parts.get(a.agent) || "idle" : "-";
+    const sig = [part, a.role, a.T, a.trust_state, a.quarantined, a.epoch, a.revoked].join("|");
     next.set(a.agent, sig);
     const tr = document.createElement("tr");
-    if (lastAgents.size && lastAgents.get(a.agent) !== sig) tr.className = "fresh";
-    tr.append(cell(a.agent), cell(a.role ?? "-"), cell(Number(a.T).toFixed(2), "num"),
+    const classes = [];
+    if (lastAgents.size && lastAgents.get(a.agent) !== sig) classes.push("fresh");
+    if (part === "idle") classes.push("idle");
+    tr.className = classes.join(" ");
+    tr.append(cell(a.agent), cell(part, "word part"), cell(a.role ?? "-"), cell(score(a.T), "num"),
       cell(a.trust_state, "word"), yesNo(a.quarantined),
       cell(a.epoch ?? "-", "num"), yesNo(a.revoked));
     return tr;
@@ -135,9 +273,10 @@ function renderAgents(agents) {
 function renderCounters(c) {
   // Rows of four: defence events, approvals, then message totals.
   const a = c.approvals || {};
+  const d = c.defence || {};
   const totals = [
-    ...DEFENCE_KINDS.map((k) => [k, (c.defence || {})[k]]),
-    ["pending", a.pending], ["approved", a.approved], ["rejected", a.rejected], ["timeout", a.expired],
+    ["quarantined", d.quarantine], ["released", d.release], ["revoked", d.revoke], ["restored", d.restore],
+    ["waiting", a.pending], ["approved", a.approved], ["rejected", a.rejected], ["timed out", a.expired],
     ["messages", c.messages], ["forwarded", c.forwarded],
   ];
   $("totals").replaceChildren(...totals.map(([label, n]) => {
@@ -248,7 +387,7 @@ function drawChart() {
     const ly = Math.max(l.y, prev + 17);
     prev = ly;
     parts.push(svg("text", { class: l.moved ? "agent moved" : "agent", x: x(now) + 8, y: ly + 5 },
-      `${l.name} ${l.T.toFixed(2)}`));
+      `${l.name} ${score(l.T)}`));
   }
   el.replaceChildren(...parts);
 }
@@ -264,6 +403,7 @@ $("token-form").addEventListener("submit", (ev) => {
   $("token").value = "";                       // the token stays in memory only
   seenFeed = new Set();
   lastAgents = new Map();
+  lastSteps = [];
   if (timer !== null) { clearTimeout(timer); timer = null; }
   if (token) { setConn("none", "Connecting"); poll(); }
   else setConn("none", "Not connected");

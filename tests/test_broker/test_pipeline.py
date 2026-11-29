@@ -431,7 +431,8 @@ def test_health_state_and_events_shapes(missing_group):
     assert health["admin"] == "disabled" and health["read"] == "enabled" and health["startup"]["started"] is True
 
     state = client.get("/api/state").json()
-    assert set(state) == {"counters", "agents", "pending_approvals", "trust_history"}
+    assert set(state) == {"counters", "agents", "pending_approvals", "trust_history", "scenario"}
+    assert state["scenario"] is None                     # nothing set: a broker started by hand
     c = state["counters"]
     assert c["messages"] == 2 and c["forwarded"] == 1 and c["pending_approvals"] == 0
     assert c["decisions"] == {"ALLOW": 1, "SANITIZE": 0, "HITL": 0, "DENY": 1, "QUARANTINE": 0}
