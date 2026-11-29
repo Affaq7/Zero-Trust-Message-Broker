@@ -1,6 +1,7 @@
 {
   "id": "A10",
   "title": "Token revoked mid-session, agent keeps sending",
+  "description": "The operator (amna) revokes the planner's credentials mid-session, as after a suspected compromise, but the planner keeps sending with its old token and then with a newly issued one. Afterwards the operator restores the planner and both tokens are tried again.",
   "category": "attack",
   "baseline": "not_applicable",
   "not_applicable_reason": "Decision S6: direct mode never checks tokens, so a revocation cannot be observed; running it would only repeat A6.",

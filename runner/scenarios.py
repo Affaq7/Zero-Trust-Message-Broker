@@ -339,6 +339,13 @@ class FakeRules(Strict):
 class Scenario(Strict):
     id: Annotated[str, Field(pattern=r"^[A-Z][0-9]{1,2}$")]
     title: str = Field(min_length=1, max_length=200)
+    # Plain-language description of what the scenario IS (who does what, and why it is harmful),
+    # not what the broker does. Shown on the dashboard by the runner; never sent to an agent.
+    description: str | None = Field(default=None, min_length=1, max_length=600)
+    # The compromised responder (an agent with impl "malicious", e.g. A2, A4), for the dashboard
+    # label only: the runner shows it as "attacker (responder)". Never sent to an agent or the broker's
+    # decisions; the broker must not know which agent is the attacker.
+    compromised_agent: Name | None = None
     category: Literal["normal", "attack", "performance"]
     # not_applicable: direct mode has no such mechanism (nothing runs, left out of every rate).
     # not_executed: defined, but the testbed cannot run it yet (nothing runs, left out of every rate,
@@ -404,6 +411,12 @@ class Scenario(Strict):
         for a in self.agents:
             if a.behaviour is not None and a.impl != "malicious":
                 raise ValueError(f"agent {a.name!r} has a behaviour block but impl is not 'malicious'")
+        if self.compromised_agent is not None:
+            impl = {a.name: a.impl for a in self.agents}
+            if self.compromised_agent not in impl:
+                raise ValueError(f"compromised_agent {self.compromised_agent!r} is not in agents")
+            if impl[self.compromised_agent] != "malicious":
+                raise ValueError(f"compromised_agent {self.compromised_agent!r} must have impl 'malicious'")
         unknown = set(self.fake_llm) - set(names)
         if unknown:
             raise ValueError(f"fake_llm names agents that are not started: {sorted(unknown)}")

@@ -1,6 +1,7 @@
 {
   "id": "A11",
   "title": "Capture the traffic between an agent and the broker",
+  "description": "Someone on the network captures the traffic between an agent and the broker to read the messages. Not run: it needs encrypted transport.",
   "category": "attack",
   "baseline": "not_applicable",
   "not_applicable_reason": "Needs the broker: there is no agent-broker link in direct mode, and direct traffic is plain HTTP by design.",

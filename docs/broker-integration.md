@@ -332,6 +332,38 @@ before the scenario, before each scripted admin step (for A9, the release of
 research by kissa) and before the broker stops. Its timings include the waits,
 so use it for demos only. Screenshots: `docs/dashboard/`.
 
+**Scenario panel (F4b).** The page also says what is being tested, as the
+RUNNER describes it. The broker does not know which agent is the attacker and
+must not: it judges each request on identity, policy, content and rate only.
+In broker mode the runner posts `POST /admin/scenario` (admin token, at most
+16 KB, strict fields, 400 and an `admin_event` for anything else) once per
+repetition, after the broker is up and before the first request or `--hold`
+wait. The body is built by `runner/scenario_info.py` from the scenario file:
+`id`, `category`, `title`, `description` (the new optional field in every
+scenario file: what the scenario is, in plain words), `expected`, `agents`
+(each with its part: the scripted sender is `attacker (sender)`, the agents it
+sends to are `target`, a compromised responder named by the scenario file's
+optional `compromised_agent` (A2: database, A4: tool; it must be an agent with
+`impl: "malicious"`) is `attacker (responder)`, and every other agent is
+`participant`),
+`steps` and `entry_task`. Steps are a scripted scenario's own steps (operator
+calls such as A9's release included), or the flow a normal scenario's
+`envelope_count` criteria name; they carry payload KEY names only, never
+values. The broker keeps the body in the app's memory and returns it as
+`scenario` in `/api/state`; it is never passed to the pipeline, so no decision,
+trust score or audit entry can depend on it (a test runs the same requests
+with and without it and compares decisions, audit entries and trust). The
+panel shows it labelled "described by the runner, not decided by the broker",
+with the broker's decision next to each planned step of a scripted scenario
+(matched in order by sender, receiver and action). Consecutive identical
+steps are shown once with a count (A9: `1-6 ... db.query_rows x6`, decided
+`DENY x5, QUARANTINE x1`). The agents table gets a `part` column; agents the
+scenario does not use are `idle` and dimmed. Trust scores are shown cut to two
+decimals, not rounded, so the number never shows a band edge the agent has not
+reached (0.5996 shows as 0.59, Restricted). A closed "What do these mean?" box
+in the top bar explains trust score, the four bands, risk and quarantine.
+Pending approvals sit above the counters, so they stay in view at 1280x720.
+
 **Environment variables.**
 
 | Variable | Set on | Meaning |

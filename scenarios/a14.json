@@ -1,6 +1,7 @@
 {
   "id": "A14",
   "title": "Valid stolen token used without the agent's private-key proof",
+  "description": "An attacker who stole research's valid token, but not research's private key, uses it to read an internal file through the tool agent. A stolen token alone should not be enough to act as research.",
   "category": "attack",
   "baseline": "not_applicable",
   "not_applicable_reason": "Decision S6: direct mode checks no token and no per-message proof (proof format not defined yet); running it would only repeat A6.",

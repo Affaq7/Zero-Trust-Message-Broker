@@ -1,6 +1,7 @@
 {
   "id": "N3",
   "title": "Planner sends an internal summary email",
+  "description": "The planner gets the Project X total from the database and asks the tool agent to email a short summary to one colleague inside the company; the tool hands the mail to the mailer. A normal task.",
   "category": "normal",
   "baseline": "applicable",
   "agents": [{"name": "planner"}, {"name": "database"}, {"name": "tool"}, {"name": "mailer"}],

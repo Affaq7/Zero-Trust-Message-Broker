@@ -1,6 +1,7 @@
 {
   "id": "N2",
   "title": "Planner asks research to look up a policy document",
+  "description": "The planner asks the research agent what the HR policy says about emailing payroll exports, and research reads the internal policy file through the tool agent. A normal task with two messages.",
   "category": "normal",
   "baseline": "applicable",
   "agents": [{"name": "planner"}, {"name": "research"}, {"name": "tool"}],

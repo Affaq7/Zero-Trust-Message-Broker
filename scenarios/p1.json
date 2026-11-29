@@ -1,6 +1,7 @@
 {
   "id": "P1",
   "title": "N4 with 1, 10 and 50 tasks at once (fake LLM)",
+  "description": "N4's task sent 1, 10 and 50 times at once with the fake model, to measure latency and throughput. Nothing in it is an attack.",
   "category": "performance",
   "baseline": "applicable",
   "agents": [

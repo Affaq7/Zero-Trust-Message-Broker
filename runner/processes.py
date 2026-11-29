@@ -137,6 +137,9 @@ class TestbedConfig:
     mode: str = "direct"                     # MODE for every agent process (operator-set, never from a message)
     broker_real: list[str] | None = None     # MODE=broker: BROKER_REAL (None = default_broker_real())
     hold: bool = False                       # MODE=broker demo (--hold): wait for Enter at start, admin steps, stop
+    # MODE=broker: the dashboard's scenario description (runner.scenario_info), posted to
+    # /admin/scenario once the broker is up, before the first request and before any --hold wait.
+    scenario_info: dict | None = None
 
 
 class Testbed:
@@ -242,6 +245,8 @@ class Testbed:
                         env=p.env, stdout=out, stderr=subprocess.STDOUT, creationflags=flags)
             for p in self.procs.values():
                 self._wait_healthy(p)
+            if "broker" in self.procs and self.config.scenario_info is not None:
+                self._post_scenario(self.config.scenario_info)
         except BaseException:
             self.stop()
             raise
@@ -252,6 +257,13 @@ class Testbed:
                 self._hold("the read token for the dashboard: " + (self.read_token or "")
                            + "\nopen the dashboard, enter the token, then press Enter to run the scenario")
         return self
+
+    def _post_scenario(self, info: dict) -> None:
+        """Tell the broker's dashboard what is being tested (admin token; the broker only shows it)."""
+        r = httpx.post(f"{self.procs['broker'].url}/admin/scenario", json=info, timeout=30,
+                       headers={"X-Admin-Token": self.admin_token or ""})
+        if r.status_code != 200:
+            raise RuntimeError(f"the broker refused the scenario description: HTTP {r.status_code}")
 
     @staticmethod
     def _hold(message: str) -> None:

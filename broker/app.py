@@ -11,6 +11,9 @@
     POST /admin/restore  {"agent", "by"?}: registry restore; X-Admin-Token required
     POST /admin/approve  {"approval_id", "by"?}: forward a HITL request (steps 8 and 9)
     POST /admin/reject   {"approval_id", "by"?}: close a HITL request as HITL_REJECTED
+    POST /admin/scenario the runner's description of the running test (ScenarioInfo, at most
+                         16 KB); stored in memory and shown as "scenario" in /api/state only.
+                         It never reaches the pipeline: no decision, score or audit entry uses it
 
 /api/state and /api/events need the header X-Read-Token equal to BROKER_READ_TOKEN, or
 X-Admin-Token equal to BROKER_ADMIN_TOKEN (both compared in constant time): 401 when the
@@ -34,10 +37,11 @@ import json
 import os
 from collections.abc import Mapping
 from pathlib import Path
+from typing import Annotated, Literal
 
 from fastapi import FastAPI, Query, Request
 from fastapi.responses import FileResponse, JSONResponse
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from starlette.concurrency import run_in_threadpool
 
 from broker.pipeline import Broker, UnknownAgentError, UnknownApprovalError
@@ -81,6 +85,47 @@ class AgentRequest(BaseModel):
 
     agent: str = Field(min_length=1, max_length=128)
     by: str = Field(default="admin", min_length=1, max_length=128)
+
+
+# --- /admin/scenario: the operator's description of the running test ----------------------------
+# The runner says what is being tested; the broker only stores it and shows it in /api/state.
+# It is kept in the app, never handed to the pipeline, so it cannot reach a decision, a trust
+# score or the audit log. Payload values are not accepted: steps carry payload KEY names only.
+MAX_SCENARIO_BYTES = 16 * 1024
+Short = Annotated[str, Field(min_length=1, max_length=64)]
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class ScenarioAgent(_Strict):
+    name: Short
+    part: Literal["attacker (sender)", "attacker (responder)", "target", "participant"]
+
+
+class ScenarioStep(_Strict):
+    """One planned message (kind "request") or operator call (kind "admin": ``action`` is
+    release / revoke / restore, ``receiver`` the agent it concerns, ``sender`` the operator)."""
+
+    kind: Literal["request", "admin"] = "request"
+    sender: Short
+    receiver: Short
+    action: Short
+    resource: str = Field(default="", max_length=200)
+    payload_keys: list[Short] = Field(default_factory=list, max_length=32)
+    via_broker: bool = True              # False: the step goes straight to the agent (A12)
+
+
+class ScenarioInfo(_Strict):
+    id: Annotated[str, Field(pattern=r"^[A-Z][0-9]{1,2}$")]
+    category: Literal["normal", "attack", "performance"]
+    title: str = Field(min_length=1, max_length=200)
+    description: str = Field(default="", max_length=800)
+    expected: str = Field(default="", max_length=800)
+    agents: list[ScenarioAgent] = Field(default_factory=list, max_length=20)
+    steps: list[ScenarioStep] = Field(default_factory=list, max_length=50)
+    entry_task: str = Field(default="", max_length=2000)
 
 
 async def _read_limited(request: Request, limit: int) -> bytes | None:
@@ -162,10 +207,13 @@ def create_app(broker: Broker | None = None, environ: Mapping[str, str] = os.env
         return {**broker.health(), "admin": "enabled" if admin_token else "disabled",
                 "read": "enabled" if read_token else "disabled"}
 
+    # The runner's description of the test (POST /admin/scenario), or None. App state only.
+    app.state.scenario = None
+
     @app.get("/api/state")
     def state(request: Request):
         refusal = read_refusal(request)
-        return refusal if refusal is not None else broker.state()
+        return refusal if refusal is not None else {**broker.state(), "scenario": app.state.scenario}
 
     @app.get("/api/events")
     def events(request: Request, limit: int = Query(100, ge=1, le=1000)):
@@ -262,6 +310,24 @@ def create_app(broker: Broker | None = None, environ: Mapping[str, str] = os.env
                                outcome=f"400 {type(exc).__name__}")
             return _error(400, f"{kind} failed")
         return JSONResponse(result, status_code=200)
+
+    @app.post("/admin/scenario")
+    async def scenario(request: Request) -> JSONResponse:
+        refusal = admin_refusal(request, "/admin/scenario")
+        if refusal is not None:
+            return refusal
+        body = await _read_limited(request, MAX_SCENARIO_BYTES)
+        if body is None:
+            broker.admin_event("scenario_refused", outcome=f"400 body over {MAX_SCENARIO_BYTES} bytes")
+            return _error(400, f"scenario body over {MAX_SCENARIO_BYTES} bytes")
+        try:
+            info = ScenarioInfo.model_validate_json(body)
+        except ValueError:                               # ValidationError, bad JSON or bad UTF-8
+
+            broker.admin_event("scenario_refused", outcome="400 bad body")
+            return _error(400, "body must be a scenario description (see broker/app.py, ScenarioInfo)")
+        app.state.scenario = info.model_dump(mode="json")       # the broker itself is not touched
+        return JSONResponse({"scenario": info.id}, status_code=200)
 
     @app.post("/admin/approve")
     async def approve(request: Request) -> JSONResponse:

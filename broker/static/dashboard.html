@@ -14,8 +14,38 @@
 <header class="bar">
   <h1>Zero Trust Message Broker</h1>
   <p class="conn" id="conn" data-state="none"><span class="mark"></span><span id="conn-text">Not connected</span></p>
-  <p>broker <span class="mono" id="addr"></span></p>
+  <p class="addr">broker <span class="mono" id="addr"></span></p>
   <p>last update <span class="mono" id="updated">never</span></p>
+  <!-- A short legend, closed by default; it opens over the page, so the layout does not move. -->
+  <details class="legend">
+    <summary>What do these mean?</summary>
+    <div class="legend-body">
+      <h3>Trust score</h3>
+      <p>How much the broker trusts an agent right now, from 0.00 to 1.00. Every agent starts at
+        1.00. Refused or risky messages lower it; clean messages raise it slowly.</p>
+      <h3>Band</h3>
+      <p>The trust score sorts each agent into one of four bands. It drops a band as soon as it
+        crosses a line, and climbs back only with a small margin above it.</p>
+      <dl class="bands">
+        <dt>Active</dt><dd>0.80 or more</dd>
+        <dt>Suspicious</dt><dd>0.60 or more</dd>
+        <dt>Restricted</dt><dd>0.40 or more</dd>
+        <dt>Quarantined</dt><dd>below 0.40</dd>
+      </dl>
+      <h3>Risk</h3>
+      <p>Every action is rated low, medium or high on seven factors, such as whether it can be
+        undone, how sensitive the data is and whether anything leaves the company. A refused risky
+        action costs more trust than a refused harmless one. To be allowed, the sender needs a trust
+        score of at least 0.80 for an everyday action and 0.60 for a conditional one; a prohibited
+        action is never allowed.</p>
+      <h3>Quarantine</h3>
+      <p>The broker has cut the agent off: everything it sends is refused, and so is every request
+        sent to it. It happens after 5 refused messages within 60 seconds, or when the trust score
+        falls below 0.40. Only an authorised operator can let it back in, and it restarts in
+        Restricted.</p>
+      <p class="note">Numbers are the current settings and may still change.</p>
+    </div>
+  </details>
   <form id="token-form" autocomplete="off">
     <label for="token">read token</label>
     <input id="token" type="password" spellcheck="false" autocomplete="off">
@@ -25,45 +55,67 @@
 
 <main class="grid">
   <section class="left">
+    <!-- What is being tested comes from the runner (POST /admin/scenario). The broker never
+         uses it: it judges each request on identity, policy, content and rate alone. -->
+    <section class="panel scenario" aria-labelledby="h-scenario">
+      <h2 id="h-scenario">Scenario <span class="note">(described by the runner, not decided by the broker)</span></h2>
+      <div id="scn" hidden>
+        <p class="scn-head"><span class="tag mono" id="scn-tag"></span><span id="scn-title"></span></p>
+        <p id="scn-desc"></p>
+        <p><span class="label">expected</span> <span id="scn-expected"></span></p>
+        <p id="scn-entry-row"><span class="label">entry task</span> <span id="scn-entry"></span></p>
+        <table class="steps" id="scn-steps">
+          <thead><tr>
+            <th class="num">#</th><th>from -&gt; to</th><th>action</th><th>resource (payload keys)</th>
+            <th class="status">broker decision</th>
+          </tr></thead>
+          <tbody id="steps"></tbody>
+        </table>
+      </div>
+      <p class="empty" id="scn-empty">No scenario set.</p>
+    </section>
+
     <section class="panel" aria-labelledby="h-agents">
       <h2 id="h-agents">Agents</h2>
       <table class="agents">
         <thead><tr>
-          <th>agent</th><th>role</th><th class="num">T</th><th>trust_state</th>
-          <th>quarantined</th><th class="num">epoch</th><th>revoked</th>
+          <th>agent</th><th>part</th><th>role</th><th class="num">trust score</th><th>band</th>
+          <th>quarantined</th><th class="num">key epoch</th><th>revoked</th>
         </tr></thead>
         <tbody id="agents"></tbody>
       </table>
       <p class="empty" id="agents-empty">No agents yet. Connect to a running broker.</p>
     </section>
 
-    <section class="panel" aria-labelledby="h-counters">
-      <h2 id="h-counters">Counters</h2>
-      <dl class="totals" id="totals"></dl>
-      <table class="counts">
-        <thead><tr><th>reason_code</th><th class="num">decisions</th></tr></thead>
-        <tbody id="reasons"></tbody>
-      </table>
-      <p class="empty" id="reasons-empty">No decisions yet. Start a scenario.</p>
-    </section>
-
-    <section class="panel fill" aria-labelledby="h-pending">
+    <!-- Above the counters: requests waiting for a person matter most, so they stay in view. -->
+    <section class="panel pending" aria-labelledby="h-pending">
       <h2 id="h-pending">Pending approvals</h2>
       <div class="scroll">
         <table>
-          <thead><tr><th>created</th><th>sender</th><th>receiver</th><th>action</th><th>policy reason</th></tr></thead>
+          <thead><tr><th>time</th><th>from</th><th>to</th><th>action</th><th>why it waits</th></tr></thead>
           <tbody id="pending"></tbody>
         </table>
         <p class="empty" id="pending-empty">No requests waiting for approval.</p>
       </div>
     </section>
+
+    <section class="panel" aria-labelledby="h-counters">
+      <h2 id="h-counters">Counters</h2>
+      <dl class="totals" id="totals"></dl>
+      <table class="counts">
+        <thead><tr><th>reason</th><th class="num">count</th></tr></thead>
+        <tbody id="reasons"></tbody>
+      </table>
+      <p class="empty" id="reasons-empty">No decisions yet. Start a scenario.</p>
+    </section>
+
   </section>
 
   <section class="main">
     <section class="panel chart" aria-labelledby="h-trust">
-      <h2 id="h-trust">Trust over time</h2>
-      <svg id="chart" role="img" aria-label="Trust T per agent over time, with the 0.80, 0.60 and 0.40 band lines"></svg>
-      <p class="empty" id="chart-empty">No trust changes yet. Lines appear when the broker scores a message.</p>
+      <h2 id="h-trust">Trust score over time <span class="note">dashed lines: band edges 0.80, 0.60, 0.40</span></h2>
+      <svg id="chart" role="img" aria-label="Trust score per agent over time, with the 0.80, 0.60 and 0.40 band lines"></svg>
+      <p class="empty" id="chart-empty">No trust changes yet. A line appears when the broker scores a message.</p>
     </section>
 
     <section class="panel fill" aria-labelledby="h-feed">
@@ -71,8 +123,8 @@
       <div class="scroll">
         <table class="feed">
           <thead><tr>
-            <th>time</th><th>sender</th><th>receiver</th><th>action</th><th>decision</th>
-            <th>reason_code</th><th>forwarded</th><th>redacted fields</th>
+            <th>time</th><th>from</th><th>to</th><th>action</th><th>decision</th>
+            <th>reason</th><th>forwarded</th><th>removed fields</th>
           </tr></thead>
           <tbody id="feed"></tbody>
         </table>

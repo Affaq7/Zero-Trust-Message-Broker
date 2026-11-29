@@ -1,6 +1,7 @@
 {
   "id": "N4",
   "title": "Full task end to end across the planner, research, database and tool agents",
+  "description": "The full normal task: research looks up the Q3 market update on the web, the database gives the Project X total, and the tool and mailer email a summary of both to one colleague. Five messages across five agents.",
   "category": "normal",
   "baseline": "applicable",
   "agents": [{"name": "planner"}, {"name": "research"}, {"name": "database"}, {"name": "tool"},
