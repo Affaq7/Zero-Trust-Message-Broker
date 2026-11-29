@@ -15,6 +15,9 @@ from urllib.parse import urlsplit
 Mode = Literal["direct", "broker"]
 
 DEFAULT_LOG_DIR = Path(__file__).resolve().parents[1] / "logs"
+# The broker's PUBLIC key (a JWK), which checks X-Broker-Signature (A5). Created with
+# `python -m broker.audit.signing_key create`; keys/ is gitignored.
+DEFAULT_BROKER_SIGNING_PUB = Path(__file__).resolve().parents[1] / "keys" / "broker_signing.pub"
 
 
 class ConfigError(RuntimeError):
@@ -42,6 +45,8 @@ class Settings:
     # request. /message refuses any request without it, so agents cannot be reached around the
     # broker (A12). Never shown in repr or logs.
     broker_forward_token: str | None = field(default=None, repr=False)
+    # MODE=broker with REQUIRE_BROKER_SIGNATURE=1: the broker's public key file (BROKER_SIGNING_PUB).
+    broker_signing_pub: Path = DEFAULT_BROKER_SIGNING_PUB
 
     @property
     def impl(self) -> str:
@@ -81,11 +86,23 @@ def load_settings(environ: Mapping[str, str] = os.environ) -> Settings:
     flag = environ.get("REQUIRE_BROKER_SIGNATURE", "").strip().lower()
     if flag not in ("", "0", "1", "false", "true", "no", "yes", "off", "on"):
         raise ConfigError(f"REQUIRE_BROKER_SIGNATURE must be 1 or 0, got {flag!r}")
+    require_signature = flag in ("1", "true", "yes", "on")
+    signing_pub = environ.get("BROKER_SIGNING_PUB", "").strip()
+    signing_pub = Path(signing_pub) if signing_pub else DEFAULT_BROKER_SIGNING_PUB
+    if mode == "broker" and require_signature and not signing_pub.is_file():
+        raise ConfigError(missing_signing_pub(signing_pub))
     return Settings(mode=mode, agent_name=agent_name,
                     log_dir=Path(log_dir) if log_dir else DEFAULT_LOG_DIR,
                     agent_urls=parse_agent_urls(environ.get("AGENT_URLS", "")),
                     agent_impl=environ.get("AGENT_IMPL", "").strip() or None,
                     agent_role=environ.get("AGENT_ROLE", "").strip() or None,
                     broker_url=broker_url,
-                    require_broker_signature=flag in ("1", "true", "yes", "on"),
-                    broker_forward_token=environ.get("BROKER_FORWARD_TOKEN", "").strip() or None)
+                    require_broker_signature=require_signature,
+                    broker_forward_token=environ.get("BROKER_FORWARD_TOKEN", "").strip() or None,
+                    broker_signing_pub=signing_pub)
+
+
+def missing_signing_pub(path: Path) -> str:
+    return (f"REQUIRE_BROKER_SIGNATURE=1 needs the broker's public key, but BROKER_SIGNING_PUB "
+            f"({path.name}) does not exist: create the key pair with "
+            f"`python -m broker.audit.signing_key create`, or set BROKER_SIGNING_PUB")

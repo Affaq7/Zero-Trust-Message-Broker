@@ -51,6 +51,7 @@ import httpx
 from pydantic import ValidationError
 
 from broker import stubs
+from broker.transport import signing     # A5: the broker signs every request it forwards
 from contracts.catalog import get_catalog
 from contracts.envelope import Envelope, new_id, utc_now
 from contracts.version import SCHEMA_VERSION
@@ -119,6 +120,7 @@ GROUPS: dict[str, tuple[tuple[str, tuple[str, ...]], ...]] = {
 FUNCTIONS: tuple[str, ...] = tuple(f for parts in GROUPS.values() for _, fns in parts for f in fns)
 FORWARD_ENV_VAR = "BROKER_FORWARD_TOKEN"  # per-run secret sent to agents when forwarding
 FORWARD_HEADER = "X-Broker-Token"
+SIGNATURE_HEADER = signing.HEADER        # "X-Broker-Signature", checked by the agent's wrapper
 KEYS_DIR_ENV = "BROKER_KEYS_DIR"            # registry source for real identity/policy (default: keys/)
 SIGNING_KEY_ENV = "BROKER_SIGNING_KEY"      # audit signing key file (default: keys/broker_signing.key)
 
@@ -282,6 +284,10 @@ class Broker:
         # The per-run secret the broker sends to agents in X-Broker-Token (BROKER_FORWARD_TOKEN),
         # so an agent can refuse requests that did not come through the broker. Never logged.
         self._forward_token = environ.get(FORWARD_ENV_VAR, "").strip() or None
+        # The broker key that signs forwarded requests (A5), set by start() from the same key the
+        # real audit uses. None: requests are forwarded without X-Broker-Signature, and a wrapper
+        # with REQUIRE_BROKER_SIGNATURE=1 refuses them (fail closed).
+        self._request_key = None
         self._clock = clock
         self._timeout = forward_timeout
         self._lock = threading.RLock()
@@ -299,7 +305,7 @@ class Broker:
         self._last_sweep: float | None = None
         self._defence_seen = 0                   # how many DefenceManager.log() events are audited
         self.startup: dict[str, Any] = {"started": False, "audit_configured": False,
-                                        "revocation_registry": False}
+                                        "request_signing": False, "revocation_registry": False}
         self.registry = None
 
     # --- startup ----------------------------------------------------------------------------
@@ -323,6 +329,11 @@ class Broker:
                                          f"({type(exc).__name__})") from None
             M.configure(audit_log_path, key)
             self.startup["audit_configured"] = True
+            # A5: the same broker key signs every forwarded request (X-Broker-Signature). Called
+            # directly, not through the module registry: its "signing" entry is sign_decision.
+            signing.configure(key)
+            self._request_key = key
+            self.startup["request_signing"] = True
         elif M.is_real("append"):
             raise BrokerStartupError("real audit append without configure(): check broker/audit/log.py")
         if M.is_real("verify_identity") or M.is_real("evaluate_policy"):
@@ -693,10 +704,15 @@ class Broker:
         http = self._client or httpx.Client(timeout=self._timeout)
         try:
             # The token and proof stay with the broker: receivers get the envelope only.
+            # The body is serialised once; those exact bytes are signed and sent (A5), so an
+            # approved HITL request, which comes through here too, gets a fresh signature.
+            body = env.model_dump_json().encode("utf-8")
             headers = {"Content-Type": "application/json"}
             if self._forward_token:
                 headers[FORWARD_HEADER] = self._forward_token
-            resp = http.post(url, content=env.model_dump_json(), headers=headers)
+            if self._request_key is not None:
+                headers[SIGNATURE_HEADER] = signing.sign_request(env, body, private_key=self._request_key)
+            resp = http.post(url, content=body, headers=headers)
         except httpx.HTTPError as exc:
             raise _ForwardError(f"{env.receiver!r} unreachable ({type(exc).__name__})") from None
         finally:

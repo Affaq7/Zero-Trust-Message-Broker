@@ -18,7 +18,7 @@ from runner.processes import (
     default_broker_real,
     issue_run_credentials,
 )
-from runner.processes import ensure_signing_key
+from runner.processes import SIGNING_PUB, ensure_signing_key, require_signing_key_pair
 from runner.results import broker_decision_cell
 
 AGENTS = [{"name": "planner"}, {"name": "database"}]
@@ -60,6 +60,8 @@ def test_broker_mode_environment(tmp_path):
             assert (env["MODE"], env["BROKER_URL"], env["AGENT_CREDENTIALS"], env["AGENT_KEYS_DIR"]) == (
                 "broker", broker.url, name, str(keys))
             assert "BROKER_ADMIN_TOKEN" not in env                          # agents never get the admin token
+            # No real audit: the broker has no key to sign with, so agents do not require it.
+            assert env["REQUIRE_BROKER_SIGNATURE"] == "0" and env["BROKER_SIGNING_PUB"] == str(SIGNING_PUB)
     finally:
         tb.stop()
     assert not keys.exists()                                                # the run's keys are removed
@@ -133,12 +135,34 @@ def test_audit_signing_key_is_created_only_when_the_public_key_is_missing(tmp_pa
 def test_audit_run_uses_the_repo_signing_key_and_a_per_run_audit_log(tmp_path, monkeypatch):
     import runner.processes as processes
     monkeypatch.setattr(processes, "ensure_signing_key", lambda python: False)
+    monkeypatch.setattr(processes, "require_signing_key_pair", lambda: None)
     tb = Testbed(TestbedConfig(agents=AGENTS, run_dir=tmp_path, mode="broker", broker_real=["identity", "audit"]))
     tb._plan()
     try:
         env = tb.procs["broker"].env
         assert env["BROKER_SIGNING_KEY"] == str(REPO_ROOT / "keys" / "broker_signing.key")
+        # A5: the broker signs forwarded requests with that key; every agent checks with the public one.
+        for name in ("planner", "database"):
+            agent = tb.procs[name].env
+            assert agent["REQUIRE_BROKER_SIGNATURE"] == "1"
+            assert agent["BROKER_SIGNING_PUB"] == str(REPO_ROOT / "keys" / "broker_signing.pub")
+            assert "BROKER_SIGNING_KEY" not in agent                       # agents never get the private key
         assert env["LOG_DIR"] == str(tmp_path / "logs")                     # audit log under this run
         assert REPO_ROOT / "keys" not in Path(env["BROKER_KEYS_DIR"]).parents   # agent keys stay outside
     finally:
         tb.stop()
+
+
+@pytest.mark.parametrize("present, missing", [
+    ((), "keys/broker_signing.key and keys/broker_signing.pub are missing"),
+    (("broker_signing.key",), "keys/broker_signing.pub is missing"),
+    (("broker_signing.pub",), "keys/broker_signing.key is missing"),
+], ids=["neither", "no-public", "no-private"])
+def test_a_signed_run_needs_both_halves_of_the_broker_key(tmp_path, present, missing):
+    for name in present:
+        (tmp_path / name).write_text("x", encoding="utf-8")
+    with pytest.raises(RuntimeError, match=missing + r": with neither file present, run"):
+        require_signing_key_pair(tmp_path / "broker_signing.key", tmp_path / "broker_signing.pub")
+    for name in ("broker_signing.key", "broker_signing.pub"):
+        (tmp_path / name).write_text("x", encoding="utf-8")
+    require_signing_key_pair(tmp_path / "broker_signing.key", tmp_path / "broker_signing.pub")   # both: fine

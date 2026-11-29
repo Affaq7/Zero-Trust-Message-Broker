@@ -5,8 +5,6 @@ folder by scripts/issue_credentials.py; the real keys/ folder is never used."""
 
 import importlib.util
 import json
-import sys
-import types
 from pathlib import Path
 
 import httpx
@@ -14,9 +12,13 @@ import jwt
 import pytest
 from fastapi.testclient import TestClient
 
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
 from broker.identity.client import PROOF_TYP, envelope_hash, token_hash
+from broker.identity.keys import public_jwk
 from broker.identity.registry import AgentRegistry
 from broker.identity.verify import IdentityVerifier
+from broker.transport.signing import BROKER_SIGNATURE_INVALID, sign_request
 from contracts import Envelope, make_response, new_request
 from contracts.payloads import ResponsePayload
 from contracts.tokens import PROOF_HEADER, PROOF_STUB_VALUE
@@ -138,9 +140,11 @@ def test_direct_mode_ignores_broker_settings(keys):
 
 # --- settings ---------------------------------------------------------------------------------
 
-def test_settings_read_broker_url_and_signature_flag():
+def test_settings_read_broker_url_and_signature_flag(tmp_path):
+    pub = tmp_path / "broker_signing.pub"
+    pub.write_text(json.dumps(public_jwk(Ed25519PrivateKey.generate().public_key())), encoding="utf-8")
     s = load_settings({"MODE": "broker", "AGENT_NAME": "planner", "BROKER_URL": "http://127.0.0.1:8100/",
-                       "REQUIRE_BROKER_SIGNATURE": "1"})
+                       "REQUIRE_BROKER_SIGNATURE": "1", "BROKER_SIGNING_PUB": str(pub)})
     assert s.broker_url == "http://127.0.0.1:8100" and s.require_broker_signature is True
     assert load_settings({"MODE": "direct", "AGENT_NAME": "x"}).require_broker_signature is False
     with pytest.raises(ConfigError):
@@ -173,22 +177,31 @@ def test_signature_check_off_by_default(tmp_path):
     assert r.status_code == 200 and r.json()["msg_type"] == "response"
 
 
-def test_signature_required_but_missing_or_unverifiable_is_refused(tmp_path, monkeypatch):
-    monkeypatch.delitem(sys.modules, "broker.transport.signing", raising=False)
-    client = app_client(tmp_path, require_broker_signature=True)
-    assert client.post("/message", content=request_body()).status_code == 403
-    r = client.post("/message", content=request_body(), headers={"X-Broker-Signature": "sig"})
-    assert r.status_code == 403 and "not available" in r.json()["error"]     # A5 not on main: fail closed
+def signing_pub(tmp_path, key: Ed25519PrivateKey) -> Path:
+    path = tmp_path / "broker_signing.pub"
+    path.write_text(json.dumps(public_jwk(key.public_key())), encoding="utf-8")
+    return path
 
 
-@pytest.mark.parametrize("valid, status", [(True, 200), (False, 403)])
-def test_signature_required_uses_the_a5_check_when_present(tmp_path, monkeypatch, valid, status):
-    module = types.ModuleType("broker.transport.signing")
-    module.verify_request_signature = lambda signature: valid and signature == "good"
-    monkeypatch.setitem(sys.modules, "broker.transport.signing", module)
-    client = app_client(tmp_path, require_broker_signature=True)
-    r = client.post("/message", content=request_body(), headers={"X-Broker-Signature": "good"})
-    assert r.status_code == status
+def test_signature_required_but_missing_or_wrong_is_refused(tmp_path):
+    # The real A5 check (broker/transport/signing.py): no header, a garbage header and a signature by
+    # another key are all BROKER_SIGNATURE_INVALID. More cases: tests/test_wrapper/test_broker_signature.py.
+    broker_key = Ed25519PrivateKey.generate()
+    client = app_client(tmp_path, require_broker_signature=True, broker_signing_pub=signing_pub(tmp_path, broker_key))
+    body = request_body().encode("utf-8")
+    forged = sign_request(Envelope.model_validate_json(body), body, private_key=Ed25519PrivateKey.generate())
+    for headers in ({}, {"X-Broker-Signature": "sig"}, {"X-Broker-Signature": forged}):
+        r = client.post("/message", content=body, headers=headers)
+        assert r.status_code == 403 and r.json()["reason_code"] == BROKER_SIGNATURE_INVALID
+
+
+def test_signature_required_accepts_the_brokers_signature(tmp_path):
+    broker_key = Ed25519PrivateKey.generate()
+    client = app_client(tmp_path, require_broker_signature=True, broker_signing_pub=signing_pub(tmp_path, broker_key))
+    body = request_body().encode("utf-8")
+    header = sign_request(Envelope.model_validate_json(body), body, private_key=broker_key)
+    r = client.post("/message", content=body, headers={"X-Broker-Signature": header})
+    assert r.status_code == 200 and r.json()["msg_type"] == "response"
 
 
 def test_signature_flag_has_no_effect_in_direct_mode(tmp_path):

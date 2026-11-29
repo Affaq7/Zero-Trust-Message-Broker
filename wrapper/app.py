@@ -28,7 +28,7 @@ from contracts import Envelope, make_response
 from contracts.catalog import get_catalog
 from contracts.envelope import IdStr, new_id
 from contracts.payloads import ResponsePayload
-from wrapper.config import Settings
+from wrapper.config import ConfigError, Settings, missing_signing_pub
 from wrapper.message_log import MessageLog
 from wrapper.registry import get_agent, get_task_handler, preload_agent
 from wrapper.runtime import AgentRuntime, run_with_runtime
@@ -47,9 +47,10 @@ def _error(status: int, message: str, **extra) -> JSONResponse:
     return JSONResponse(status_code=status, content={"error": message, **extra})
 
 
-# MODE=broker, REQUIRE_BROKER_SIGNATURE=1 only. The signature format and its check are A5's
-# (broker/transport/signing.py, not on main yet); until that module offers
-# verify_request_signature(signature) -> bool, every request is refused (fail closed).
+# MODE=broker, REQUIRE_BROKER_SIGNATURE=1 only: the broker signs every request it forwards (A5,
+# broker/transport/signing.py) and /message checks it against the broker's PUBLIC key
+# (BROKER_SIGNING_PUB) before parsing the envelope. Refusals are 403 with the module's reason code:
+# BROKER_SIGNATURE_INVALID, BROKER_SIGNATURE_STALE or BROKER_SIGNATURE_REPLAYED.
 BROKER_SIGNATURE_HEADER = "X-Broker-Signature"
 # MODE=broker: the broker's per-run forwarding secret (BROKER_FORWARD_TOKEN). A request without it
 # did not come through the broker and is refused. Compared in constant time; the value never
@@ -65,23 +66,22 @@ def _forwarding_refusal(expected: str | None, given: str | None) -> JSONResponse
     if not hmac.compare_digest(given.encode("utf-8"), expected.encode("utf-8")):
         return _error(403, "requests must come through the broker")
     return None
-SIGNING_MODULE = "broker.transport.signing"
 
 
-def _broker_signature_refusal(signature: str | None) -> JSONResponse | None:
-    if not signature:
-        return _error(403, "a broker signature is required (REQUIRE_BROKER_SIGNATURE)")
+def _request_verifier(settings: Settings):
+    """The one RequestVerifier for this app (it remembers accepted msg_ids), or None when the
+    signature is not required. A missing or unreadable key file stops startup."""
+    if settings.mode != "broker" or not settings.require_broker_signature:
+        return None
+    from broker.transport.signing import RequestVerifier   # only agents that check signatures need it
+    path = settings.broker_signing_pub
+    if not path.is_file():
+        raise ConfigError(missing_signing_pub(path))
     try:
-        import importlib
-        verify = getattr(importlib.import_module(SIGNING_MODULE), "verify_request_signature")
-    except (ImportError, AttributeError):
-        return _error(403, "a broker signature is required, but the broker signature check (A5) "
-                           "is not available, so no request can be accepted")
-    try:
-        ok = bool(verify(signature))
-    except Exception:  # noqa: BLE001 - a broken check refuses, it never accepts
-        ok = False
-    return None if ok else _error(403, "invalid broker signature")
+        return RequestVerifier.from_file(path)
+    except Exception as exc:  # noqa: BLE001 - any bad key file is a startup error
+        raise ConfigError(f"BROKER_SIGNING_PUB ({path.name}) is not a valid broker public key "
+                          f"({type(exc).__name__})") from None
 
 
 def _role_for(settings: Settings) -> str | None:
@@ -95,6 +95,7 @@ def create_app(settings: Settings) -> FastAPI:
     task_handler = get_task_handler(settings.impl)
     preload_agent(settings.impl)  # slow imports happen before the server accepts requests
     runtime = AgentRuntime.create(settings.agent_name, _role_for(settings))
+    verifier = _request_verifier(settings)
     message_log = MessageLog(settings.log_dir, settings.agent_name)
     app = FastAPI(title=f"agent wrapper ({settings.agent_name})")
     app.state.runtime = runtime
@@ -112,13 +113,15 @@ def create_app(settings: Settings) -> FastAPI:
                                           request.headers.get(BROKER_FORWARD_HEADER))
             if refusal is not None:
                 return refusal
-        if settings.mode == "broker" and settings.require_broker_signature:
-            refusal = _broker_signature_refusal(request.headers.get(BROKER_SIGNATURE_HEADER))
-            if refusal is not None:
-                return refusal
+        body = await request.body()
+        if verifier is not None:
+            # The exact bytes received are checked before anything parses them.
+            check = verifier.check(request.headers.get(BROKER_SIGNATURE_HEADER), body)
+            if not check.ok:
+                return _error(403, "broker signature refused", reason_code=check.reason_code)
 
         try:
-            env = Envelope.model_validate_json(await request.body())
+            env = Envelope.model_validate_json(body)
         except ValidationError as exc:
             details = json.loads(exc.json(include_url=False, include_input=False))
             return _error(422, "invalid envelope", details=details)
